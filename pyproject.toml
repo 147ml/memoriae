@@ -1,0 +1,12 @@
+[project]
+name = "memoriae"
+version = "1.4.0"
+description = "Memoriae（白泽）— PostgreSQL + pgvector 语义记忆库，Hermes MemoryProvider 插件"
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg2-binary>=2.9.11,<3",
+    "pgvector>=0.2,<1",
+    "requests>=2.28",
+    "PyYAML>=6",
+    "certifi",
+]

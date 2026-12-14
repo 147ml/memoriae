@@ -1,0 +1,3 @@
+name: memoriae
+version: 1.4.0
+description: "Memoriae（白泽）— PostgreSQL + pgvector 语义记忆库，Hermes MemoryProvider 插件"
