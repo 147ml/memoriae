@@ -41,19 +41,20 @@ prefetch（每轮对话前，8 秒硬预算）
 
 ## 安装
 
-1. 克隆到 Hermes 插件目录：
+1. 用 Hermes 插件命令安装（自动克隆、安全扫描、按 `pyproject.toml` 装依赖，并询问是否把 memoriae 设为 memory provider）：
+
+```bash
+hermes plugins install 147ml/memoriae
+```
+
+也可以手动克隆到 Hermes 插件目录，自行安装 Python 依赖（插件由 Hermes 按目录加载，不需要 pip 安装插件本体）：
 
 ```bash
 git clone https://github.com/147ml/memoriae.git "$HERMES_HOME/plugins/memoriae"
-```
-
-2. 安装 Python 依赖（插件由 Hermes 按目录加载，不需要 pip 安装插件本体）：
-
-```bash
 pip install psycopg2-binary pgvector requests PyYAML certifi
 ```
 
-3. 建库（表结构由插件启动时自动创建）：
+2. 建库（表结构由插件启动时自动创建）：
 
 ```sql
 CREATE DATABASE memoriae_db;
@@ -62,7 +63,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 ```
 
-4. 在 Hermes 的 `config.yaml` 里启用：
+3. 在 Hermes 的 `config.yaml` 里配置（用插件命令安装并选了启用 memory provider 时，`memory.provider: memoriae` 已经设好，只补 `memoriae:` 段）：
 
 ```yaml
 memory:
@@ -75,7 +76,7 @@ memory:
     zhipu_api_key: "..."
 ```
 
-5. 重启 Hermes gateway。
+4. 重启 Hermes gateway。
 
 ## 配置项
 
