@@ -158,7 +158,7 @@ class InsightEngine:
                     self._llm_spec, self._model,
                     [{"role": "user", "content": prompt}],
                     max_tokens=393216,
-                    reasoning_effort="max",
+                    reasoning_effort=getattr(self._config, "reasoning_effort", "high"),
                 )
                 if not raw or not raw.strip():
                     raise ValueError("empty LLM response")

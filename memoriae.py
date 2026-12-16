@@ -5,6 +5,7 @@ Facts are transient (not stored). Only observations persist.
 """
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -121,6 +122,44 @@ def _sanitize(text: str) -> str:
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
 
+# ── 入队过滤：白泽只收「用户说的话 + 助手最后回复」 ──────────────────────
+# 机器消息（系统通知、委托回报、后台进程输出、cron 提示、图片描述）整轮不进。
+_MACHINE_TURN_PREFIXES = (
+    "[ASYNC DELEGATION",
+    "[IMPORTANT:",
+    "[dsh 任务完成]",
+    "[System note:",
+    "[Note: model was just switched",
+    "[Gateway restarted",
+    "♻ Gateway restarted",
+    "Cronjob Response:",
+    "Review the conversation",
+    "[The user sent",
+)
+# 用户消息里系统拼的尾巴：从标记处截断
+_USER_TAIL_MARKERS = (
+    "User correction during the turn:",
+    "Gateway message origin (JSON data",
+)
+# 前缀块：只删第一行块，留用户自己写的话（如 "[Image: /x.png]\n看看这个"）
+_USER_LEAD_BLOCKS = ("[Image:", "[Replying to:")
+
+
+def _user_text_of(user_content: str) -> str:
+    """抽出用户亲手打的那句话；不是用户发起的轮次（机器消息）返回空串。"""
+    s = (user_content or "").strip()
+    if not s or s.startswith(_MACHINE_TURN_PREFIXES):
+        return ""
+    for marker in _USER_TAIL_MARKERS:
+        i = s.find(marker)
+        if i >= 0:
+            s = s[:i].strip()
+    if s.startswith(_USER_LEAD_BLOCKS):
+        nl = s.find("\n")
+        s = s[nl + 1:].strip() if nl >= 0 else ""
+    return s
+
+
 class MemoriaeEngine:
     """Core engine — instantiated per session. Manages DB, embedding, extraction."""
 
@@ -190,7 +229,8 @@ class MemoriaeEngine:
         """Called after each conversation turn. Persists to DB; triggers batch when turn_count >= 20."""
         if not self._db.ready or not self._extractor:
             return
-        clean_user = _sanitize(user_content or "").strip()
+        # 只收「用户说的话 + 助手最后回复」；机器消息（通知/回报/后台输出…）整轮丢
+        clean_user = _sanitize(_user_text_of(user_content)).strip()
         clean_asst = _sanitize(assistant_content or "").strip()
         if not clean_user or not clean_asst:
             return
@@ -230,6 +270,10 @@ class MemoriaeEngine:
         if pending < 20:
             return
 
+        if self._read_paused():
+            logger.info("队列消化已暂停（paused=true）：新 turn 已入队，待处理 %d 条，不触发批处理", pending)
+            return
+
         with self._batch_lock:
             if self._batch_thread and self._batch_thread.is_alive():
                 return
@@ -238,12 +282,56 @@ class MemoriaeEngine:
             )
             self._batch_thread.start()
 
+    # ── 队列暂停接口（memoriae_queue 工具 / queue_control）────────────
+
+    def _read_paused(self) -> bool:
+        """读 kb_batch_state.paused；读不到/异常 → 当作未暂停（不阻塞主流程）。"""
+        try:
+            rows = self._db.execute("SELECT paused FROM kb_batch_state WHERE id = 1")
+            return bool(rows and rows[0].get("paused"))
+        except Exception:
+            logger.exception("读取队列暂停状态失败（按未暂停处理）")
+            return False
+
+    def queue_control(self, action: str) -> str:
+        """暂停 / 恢复 / 查看「队列消化」（待处理 turns 的抽取+整理+归纳）。
+
+        action: pause | resume | status；返回 JSON 字符串（给工具层直接回给模型）。
+        """
+        act = (action or "").strip().lower() or "status"
+        if act not in ("pause", "resume", "status"):
+            return json.dumps(
+                {"ok": False, "message": "action 只能是 pause / resume / status"},
+                ensure_ascii=False)
+        try:
+            if act == "pause":
+                self._db.execute("UPDATE kb_batch_state SET paused = TRUE WHERE id = 1")
+            elif act == "resume":
+                self._db.execute("UPDATE kb_batch_state SET paused = FALSE WHERE id = 1")
+            paused = self._read_paused()
+            out = {"ok": True, "paused": paused,
+                   "pending_turns": self.pending_turns_count()}
+            if act == "pause":
+                out["message"] = "已暂停队列消化：新对话仍入队，但不再抽取/整理/归纳，直到恢复"
+            elif act == "resume":
+                out["message"] = "已恢复队列消化"
+            else:
+                out["message"] = "队列消化已暂停" if paused else "队列消化进行中"
+            return json.dumps(out, ensure_ascii=False)
+        except Exception as e:
+            logger.exception("queue_control 失败")
+            return json.dumps({"ok": False, "message": f"操作失败: {e}"}, ensure_ascii=False)
+
     # ── batch_process ───────────────────────────────────────────────
 
     def batch_process(self) -> int:
         """Extract facts from pending turns, embed, consolidate into observations."""
         if not self._extractor:
             logger.warning("batch_process called but extractor not initialized")
+            return 0
+
+        if self._read_paused():
+            logger.info("队列消化已暂停（paused=true），跳过本次 batch_process")
             return 0
 
         # 类型拿不准的待处理项存在时，暂停后续批次。
@@ -351,6 +439,11 @@ class MemoriaeEngine:
                 # 关闭信号：gateway 退出/淘汰会话时已在收尾，不再取新批
                 if self._closing:
                     logger.info("收到关闭信号，停止续批（已处理 %d 轮）", total_processed)
+                    break
+
+                # 暂停开关：跑完当前这块就停（不标 processed、不丢队列）
+                if self._read_paused():
+                    logger.info("队列消化已暂停，停止续批（已处理 %d 轮）", total_processed)
                     break
 
                 # 积压告警：只读判断 + 发告警，绝不改队列（不标 processed、不跳过）。
@@ -589,6 +682,9 @@ class MemoriaeEngine:
         用非阻塞锁保证同一时刻只有一个归纳线程在跑。
         """
         if not self._insight or self._closing:
+            return
+        if self._read_paused():
+            logger.info("队列消化已暂停，跳过 insight 线程")
             return
         if not self._insight_lock.acquire(blocking=False):
             logger.debug("insight 已在运行，跳过本轮")
@@ -957,7 +1053,7 @@ class MemoriaeEngine:
                 self._llm_spec, self._cfg.extraction_model,
                 [{"role": "user", "content": prompt}],
                 max_tokens=393216,
-                reasoning_effort="max",
+                reasoning_effort=getattr(self._cfg, "reasoning_effort", "high"),
                 # prefetch 有 8 秒硬预算：单次 7 秒封顶，且不重试（默认 3 次会把预算撑爆）
                 idle_timeout=6.0, total_timeout=7.0, retries=1,
             ).strip()

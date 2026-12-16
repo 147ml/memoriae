@@ -90,6 +90,8 @@ memory:
 | `extraction_model` | `deepseek-chat` | 抽取模型名 |
 | `extraction_api_key` | 空 | LLM key；按端点自动从 `.env` 匹配（`COMMANDCODE_API_KEY` / `OPENCODE_GO_API_KEY` / `DEEPSEEK_API_KEY`） |
 | `alert_cmd` | 空 | 告警命令模板（如 `"hermes send -t qqbot {text}"`），未配置只记日志 |
+| `reasoning_effort` | `high` | 抽取 / 整理 / 归纳的思考档位（low / high / max）；max 会撑满输出预算导致正文为空 |
+| `fallback_base_url` / `fallback_model` / `fallback_api_key` | 空 | 兜底 LLM 通道：主模型重试用尽仍失败时自动切过去；空 = 不启用 |
 | `prefetch_max_chars` | 400 | 注入文本总长上限 |
 | `prefetch_limit` | 3 | 每轮注入条数上限 |
 | `prefetch_summarize` | `false` | 是否让 LLM 综合注入内容（8 秒硬预算，默认关） |
@@ -109,6 +111,7 @@ memory:
 |---|---|
 | `memoriae_query` | 检索知识库（语义 / 关键词 / 图谱多路，`time_range` 可选 all/day/week/month） |
 | `memoriae_submit` | 手动提交一段内容走完整抽取流水线（< 400 字走对话提示词，≥ 400 字走文档提示词并分批整理） |
+| `memoriae_queue` | 暂停 / 恢复 / 查看「队列消化」（待处理对话的抽取、整理、归纳） |
 
 ## 数据表
 

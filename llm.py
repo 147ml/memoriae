@@ -141,15 +141,111 @@ class ProviderSpec:
     ssl_context: object | None = None      # ssl.SSLContext
     proxy_url: str | None = None
     disable_proxy: bool = False            # True=强制直连（忽略环境/系统代理）
+    # 兜底通道：主通道重试用尽仍失败时，改用它再跑一轮（fallback=None 表示不启用）
+    fallback: object | None = None         # ProviderSpec | None
+    fallback_model: str = ""
+    alert_cmd: str = ""                    # 告警命令模板（notify.send_alert 用）
 
     @property
     def url(self) -> str:
         return self.base_url.rstrip("/") + "/chat/completions"
 
 
+# ── 告警：切兜底 / 调用失败（推 alert_cmd）──────────────────
+_ALERT_DEDUP_SECONDS = 600
+_alert_last: dict[str, float] = {}
+
+
+def _llm_error_brief(e: Exception) -> str:
+    if isinstance(e, LLMTimeout):
+        return f"超时（{str(e)[:120]}）"
+    if isinstance(e, LLMEmpty):
+        return f"无输出正文（{str(e)[:120]}）"
+    if isinstance(e, LLMHTTPError):
+        return f"HTTP {e.status}（{str(e)[:120]}）"
+    if isinstance(e, LLMError):
+        return f"{type(e).__name__}（{str(e)[:120]}）"
+    return f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def _alert(spec: ProviderSpec, key: str, text: str) -> None:
+    """发告警；同 key 在 _ALERT_DEDUP_SECONDS 内只发一次（防 loop 每轮失败刷屏）。"""
+    now = time.time()
+    if now - _alert_last.get(key, 0.0) < _ALERT_DEDUP_SECONDS:
+        logger.info("[llm] 同类告警 %ds 内已发过，跳过（%s）", _ALERT_DEDUP_SECONDS, key)
+        return
+    _alert_last[key] = now
+    try:
+        try:
+            from .notify import send_alert
+        except ImportError:
+            from notify import send_alert
+        send_alert(text, getattr(spec, "alert_cmd", "") or "")
+    except Exception:
+        logger.exception("[llm] 告警发送失败（不影响主流程）")
+
+
 # ── 主入口 ───────────────────────────────────────────────────────────
 
 def chat(
+    spec: ProviderSpec,
+    model: str,
+    messages: list[dict],
+    *,
+    max_tokens: int | None = None,
+    temperature: float = 0,
+    reasoning_effort: str | None = None,
+    idle_timeout: float = 180.0,
+    total_timeout: float = 3600.0,
+    retries: int = 3,
+    cost_sink=None,
+    extra_body: dict | None = None,
+    tools: list[dict] | None = None,
+    tool_choice: str | dict | None = None,
+) -> Reply:
+    """流式调用（统一入口）。
+
+    - 未配兜底（spec.fallback=None）：重试用尽仍失败 → 推一条错误告警（超时/空正文/HTTP…）；
+    - 配了兜底：主模型失败 → 自动改走兜底模型再试一轮，成功推「已切换到兜底模型」，
+      兜底也失败推「都失败」。
+    告警发到 spec.alert_cmd，同 key 10 分钟内只发一次。
+    """
+    if spec.name == "mock":
+        return _mock_reply(messages, max_tokens or 0)
+
+    def _call(spec_: ProviderSpec, model_: str) -> Reply:
+        return _chat_with_retries(
+            spec_, model_, messages,
+            max_tokens=max_tokens, temperature=temperature,
+            reasoning_effort=reasoning_effort, idle_timeout=idle_timeout,
+            total_timeout=total_timeout, retries=retries, cost_sink=cost_sink,
+            extra_body=extra_body, tools=tools, tool_choice=tool_choice,
+        )
+
+    try:
+        return _call(spec, model)
+    except LLMError as e:
+        fb = getattr(spec, "fallback", None)
+        if fb is None:
+            _alert(spec, f"error:{spec.name}:{type(e).__name__}",
+                   f"白泽 LLM 调用失败：{_llm_error_brief(e)}\n模型：{model}")
+            raise
+        fb_model = getattr(spec, "fallback_model", "") or model
+        try:
+            reply = _call(fb, fb_model)
+        except LLMError as e2:
+            _alert(spec, f"error:{spec.name}:{type(e).__name__}+{type(e2).__name__}",
+                   f"白泽 LLM 调用失败（主模型和兜底都失败）\n"
+                   f"主模型 {model}：{_llm_error_brief(e)}\n"
+                   f"兜底 {fb_model}：{_llm_error_brief(e2)}")
+            raise e2
+        _alert(spec, f"switch:{spec.name}:{type(e).__name__}",
+               f"白泽已切换到兜底模型：{fb_model}\n"
+               f"主模型 {model} 失败：{_llm_error_brief(e)}")
+        return reply
+
+
+def _chat_with_retries(
     spec: ProviderSpec,
     model: str,
     messages: list[dict],
@@ -190,6 +286,13 @@ def chat(
                 extra_body=extra_body,
                 tools=tools, tool_choice=tool_choice,
             )
+            # 空正文（且没调工具）算失败：原来直接 return，LLMEmpty 在 chat_text 才抛、
+            # 不在重试循环里 = 零重试。现在纳入重试（并会走兜底）。
+            if not (reply.content or "").strip() and not reply.tool_calls:
+                raise LLMEmpty(
+                    f"空正文 finish={reply.finish_reason or '-'} "
+                    f"reasoning={len(reply.reasoning)}字",
+                    provider=spec.name, model=model)
             if cost_sink:
                 try:
                     cost_sink(spec.name, model, reply.usage)
@@ -306,7 +409,7 @@ def _once(
 
     # 思考开关：不同厂商三套写法，别同时发
     if spec.thinking_style == "reasoning_effort":
-        body["reasoning_effort"] = reasoning_effort or "max"
+        body["reasoning_effort"] = reasoning_effort or "high"
     elif spec.thinking_style == "thinking":
         body["thinking"] = {"type": "enabled" if reasoning_effort else "disabled"}
     elif spec.thinking_style == "auto" and reasoning_effort:

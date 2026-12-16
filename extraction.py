@@ -36,9 +36,10 @@ class FactExtractor:
     # 只用于「解析失败」重试；调用的重试/超时由 llm 负责
     MAX_RETRIES = 1
 
-    def __init__(self, spec, model: str):
+    def __init__(self, spec, model: str, reasoning_effort: str = "high"):
         self._spec = spec
         self._model = model
+        self._reasoning_effort = reasoning_effort
         self._batch_prompt = _load_prompt(_BATCH_EXTRACTION_PROMPT_PATH)
         if not self._batch_prompt:
             raise FileNotFoundError(
@@ -89,7 +90,7 @@ class FactExtractor:
                     self._spec, self._model,
                     [{"role": "user", "content": prompt}],
                     max_tokens=393216,
-                    reasoning_effort="max",
+                    reasoning_effort=self._reasoning_effort,
                 ).strip()
                 if not content:
                     # 必须抛而不是 continue：continue 用完两次后循环自然结束，

@@ -457,7 +457,7 @@ class ConsolidationEngine:
             executor=worker.dispatch,
             max_rounds=int(getattr(self._config, "consolidate_loop_max_rounds", 30)),
             max_tokens=393216,
-            reasoning_effort="max",
+            reasoning_effort=getattr(self._config, "reasoning_effort", "high"),
         )
 
     def _llm_consolidate(
@@ -497,7 +497,7 @@ class ConsolidationEngine:
                     self._llm_spec, self._model,
                     [{"role": "user", "content": prompt}],
                     max_tokens=393216,
-                    reasoning_effort="max",
+                    reasoning_effort=getattr(self._config, "reasoning_effort", "high"),
                 )
                 if not raw or not raw.strip():
                     raise ValueError("empty LLM response")

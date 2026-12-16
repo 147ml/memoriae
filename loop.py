@@ -53,7 +53,7 @@ def run_loop(
     executor,                      # executor(name, args) -> 任意可序列化结果
     max_rounds: int = 30,
     max_tokens: int = 393216,
-    reasoning_effort: str = "max",
+    reasoning_effort: str = "high",
     cost_sink=None,
 ) -> dict:
     """跑多轮工具循环，返回 submit_actions 提交的 payload。

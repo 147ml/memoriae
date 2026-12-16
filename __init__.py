@@ -195,6 +195,30 @@ class MemoriaeMemoryProvider(MemoryProvider):
             _proxy or "urllib-default",
         )
 
+        # 告警：LLM 失败 / 切兜底都推 alert_cmd
+        self._llm_spec.alert_cmd = getattr(self._config, "alert_cmd", "")
+
+        # 兜底通道：主模型重试用尽仍失败时自动切过去（配了 base_url + model 才启用）
+        _fb_base = (getattr(self._config, "fallback_base_url", "") or "").strip()
+        _fb_model = (getattr(self._config, "fallback_model", "") or "").strip()
+        if _fb_base and _fb_model:
+            _fb_proxy = _resolve_proxy(_fb_base)
+            self._llm_spec.fallback = _llm_module.ProviderSpec(
+                name="memoriae-fallback",
+                base_url=_fb_base,
+                api_key=getattr(self._config, "fallback_api_key", ""),
+                headers={"x-opencode-session": str(uuid.uuid4())},
+                thinking_style="reasoning_effort",
+                ssl_context=_build_ssl_context(),
+                proxy_url=None if _fb_proxy in (None, "direct") else _fb_proxy,
+                disable_proxy=(_fb_proxy == "direct"),
+            )
+            self._llm_spec.fallback_model = _fb_model
+            logger.info("Memoriae LLM 兜底: %s @ %s (proxy=%s)",
+                        _fb_model, _fb_base, _fb_proxy or "urllib-default")
+        else:
+            logger.info("Memoriae LLM 未配兜底通道（fallback_base_url / fallback_model 空）")
+
         # Engine (ties everything together)
         self._engine = _engine_module.MemoriaeEngine(
             db=self._pool,
@@ -207,6 +231,7 @@ class MemoriaeMemoryProvider(MemoryProvider):
         extractor = _extraction_module.FactExtractor(
             spec=self._llm_spec,
             model=self._config.extraction_model,
+            reasoning_effort=getattr(self._config, "reasoning_effort", "high"),
         )
         self._engine.init_extractor(extractor)
 
@@ -303,6 +328,24 @@ class MemoriaeMemoryProvider(MemoryProvider):
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "memoriae_queue",
+                    "description": "暂停/恢复/查看白泽的后台队列消化（待处理对话的抽取、整理、归纳）。暂停后新对话仍照常入队，但不会被消化，直到恢复。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["pause", "resume", "status"],
+                                "description": "pause=暂停队列消化；resume=恢复；status=查看当前状态与待处理条数",
+                            },
+                        },
+                        "required": ["action"],
+                    },
+                },
+            },
         ]
 
     def handle_tool_call(self, tool_name: str, args: dict, **kwargs) -> str:
@@ -312,6 +355,10 @@ class MemoriaeMemoryProvider(MemoryProvider):
                 args.get("time_range", "all"),
                 args.get("entity_type", ""),
             )
+        if tool_name == "memoriae_queue":
+            if not self._engine:
+                return json.dumps({"ok": False, "message": "白泽未初始化"}, ensure_ascii=False)
+            return self._engine.queue_control(args.get("action", "status"))
         if tool_name == "memoriae_submit":
             if not self._engine:
                 return json.dumps({"ok": False, "message": "白泽未初始化"}, ensure_ascii=False)

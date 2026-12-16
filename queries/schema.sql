@@ -208,3 +208,7 @@ CREATE INDEX IF NOT EXISTS idx_session_turns_unprocessed
 -- 默认值仍引用 kb_pending_turns_id_seq。删表会连带删序列，导致 batch 插入失败。
 -- 保留定义，不要删。
 
+-- 队列暂停开关（memoriae_queue 工具 / engine.queue_control 控制）：
+-- TRUE = 停止消化队列（新 turn 照常入队，batch / insight 都不跑），直到 resume。
+ALTER TABLE kb_batch_state ADD COLUMN IF NOT EXISTS paused BOOLEAN DEFAULT FALSE;
+

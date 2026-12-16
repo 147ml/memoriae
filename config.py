@@ -43,6 +43,13 @@ class MemoriaeConfig:
     extraction_model: str = "deepseek-chat"
     extraction_base_url: str = "https://api.deepseek.com/v1"
     extraction_api_key: str = ""
+    # 思考档位（DeepSeek 系 reasoning_effort：low/high/max）。
+    # max 实测会随机想 8~22 万字撑爆 65536 输出预算 → 空正文；默认 high（官方默认档）。
+    reasoning_effort: str = "high"
+    # 兜底通道：主模型重试用尽仍失败时自动切过去（空 = 不启用）
+    fallback_base_url: str = ""
+    fallback_model: str = ""
+    fallback_api_key: str = ""
     llm_timeout: int = 120
     llm_max_retries: int = 1
 
@@ -131,6 +138,8 @@ class MemoriaeConfig:
             "dsn", "pool_min", "pool_max", "connect_timeout",
             "zhipu_api_key", "embedding_timeout", "embedding_max_retries",
             "extraction_model", "extraction_base_url", "extraction_api_key",
+            "reasoning_effort",
+            "fallback_base_url", "fallback_model", "fallback_api_key",
             "llm_timeout", "llm_max_retries",
             "enable_prefetch", "prefetch_summarize",
             "prefetch_distance_threshold", "prefetch_limit", "prefetch_max_chars",
@@ -176,21 +185,25 @@ class MemoriaeConfig:
         cfg.zhipu_api_key = cfg.zhipu_api_key or _env_vars.get("ZHIPU_API_KEY", "") or os.environ.get("ZHIPU_API_KEY", "")
         # 提取模型走哪个端点就用哪家的 key（端点可在 opencode-go / DeepSeek 官方之间切，
         # key 不能写死，否则会把 A 家的 key 发到 B 家，直接 401）。
-        _base = (cfg.extraction_base_url or "").lower()
-        if "commandcode.ai" in _base:
-            _key_names = ("COMMANDCODE_API_KEY",)
-        elif "opencode.ai" in _base:
-            _key_names = ("OPENCODE_GO_API_KEY", "DEEPSEEK_API_KEY")
-        elif "deepseek.com" in _base:
-            _key_names = ("DEEPSEEK_API_KEY", "OPENCODE_GO_API_KEY")
-        else:
-            _key_names = ("OPENCODE_GO_API_KEY", "DEEPSEEK_API_KEY")
-        _env_key = ""
-        for _name in _key_names:
-            _env_key = _env_vars.get(_name, "") or os.environ.get(_name, "")
-            if _env_key:
-                break
-        cfg.extraction_api_key = cfg.extraction_api_key or _env_key
+        def _env_key_for(base_url: str) -> str:
+            _base = (base_url or "").lower()
+            if "commandcode.ai" in _base:
+                _key_names = ("COMMANDCODE_API_KEY",)
+            elif "opencode.ai" in _base:
+                _key_names = ("OPENCODE_GO_API_KEY", "DEEPSEEK_API_KEY")
+            elif "deepseek.com" in _base:
+                _key_names = ("DEEPSEEK_API_KEY", "OPENCODE_GO_API_KEY")
+            else:
+                _key_names = ("OPENCODE_GO_API_KEY", "DEEPSEEK_API_KEY")
+            for _name in _key_names:
+                _k = _env_vars.get(_name, "") or os.environ.get(_name, "")
+                if _k:
+                    return _k
+            return ""
+
+        cfg.extraction_api_key = cfg.extraction_api_key or _env_key_for(cfg.extraction_base_url)
+        if cfg.fallback_base_url and not cfg.fallback_api_key:
+            cfg.fallback_api_key = _env_key_for(cfg.fallback_base_url)
 
         return cfg
 

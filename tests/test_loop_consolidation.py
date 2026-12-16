@@ -102,7 +102,7 @@ class TestLoopControlFlow(unittest.TestCase):
 
         first = chat.calls[0]
         self.assertEqual(first["tool_choice"], "auto")
-        self.assertEqual(first["reasoning_effort"], "max")
+        self.assertEqual(first["reasoning_effort"], "high")
         self.assertEqual(first["max_tokens"], 393216)
         self.assertTrue(first["tools"], "工具清单必须随请求下发")
 
@@ -370,7 +370,7 @@ class TestConsolidationIntegration(unittest.TestCase):
         self.assertEqual(data["actions"], [{"type": "skip", "reason": "寒暄"}])
         self.assertEqual(data["_unsure"], [{"name": "X"}])
         self.assertEqual(captured["max_rounds"], 7)
-        self.assertEqual(captured["reasoning_effort"], "max")
+        self.assertEqual(captured["reasoning_effort"], "high")
         self.assertIn("事实一", captured["user_prompt"])
         self.assertTrue(captured["user_prompt"].startswith("LOOP"),
                         "loop 路径要用 consolidate_loop 提示词")

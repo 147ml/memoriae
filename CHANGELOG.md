@@ -1,5 +1,19 @@
 # 更新日志
 
+## v1.4.1（2026-12-17）
+
+### 队列暂停 + 入队过滤
+
+- 新增 `memoriae_queue` 工具（pause / resume / status）与 `kb_batch_state.paused` 开关：暂停后新对话照常入队，但抽取 / 整理 / 归纳都不跑，恢复后继续。
+- `sync_turn` 入队过滤：只收「用户说的话 + 助手最后回复」；机器消息（异步委托回报、后台进程通知、cron 提示、系统通知等）整轮不进；用户消息里系统拼接的尾巴（User correction / Gateway origin）截掉。
+
+### reasoning_effort 可配置 + LLM 兜底
+
+- `reasoning_effort` 改为配置键（默认 `high`，原硬编码 `max`）。
+- 新增兜底通道配置 `fallback_base_url` / `fallback_model` / `fallback_api_key`：主模型重试用尽仍失败时自动切过去再跑一轮。
+- 正文为空且无工具调用纳入重试（以前 `LLMEmpty` 在重试循环之外才抛，等于零重试）。
+- LLM 失败 / 切换兜底走 `alert_cmd` 告警，同 key 10 分钟内只发一次。
+
 ## v1.4.0（2026-11-10）
 
 ### LLM 调用收敛到统一基座
